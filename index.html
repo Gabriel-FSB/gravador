@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0c494d">
+<title>Gravador · Plantões Soltec</title>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:18px/1.45 "Segoe UI",Arial,sans-serif;background:#f1f5f6;color:#162e3a;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center}
+h1{font-size:22px;margin:0 0 6px}
+p{margin:6px 0;color:#566b78}
+.bola{width:150px;height:150px;border-radius:50%;background:#b33638;display:grid;place-items:center;margin:26px auto 14px;color:white;box-shadow:0 0 0 0 #b3363866;animation:pulso 1.4s infinite}
+.bola svg{width:64px;height:64px;stroke:white;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.bola.parado{background:#086c63;animation:none}
+@keyframes pulso{70%{box-shadow:0 0 0 26px #b3363800}100%{box-shadow:0 0 0 0 #b3363800}}
+#tempo{font-size:34px;font-weight:700;letter-spacing:1px;color:#162e3a}
+#texto{min-height:48px;max-width:520px;margin:12px auto;font-size:17px;color:#162e3a;background:white;border:1px solid #dce4e7;border-radius:12px;padding:10px 14px}
+#texto:empty{display:none}
+.botoes{display:flex;flex-direction:column;gap:10px;width:min(420px,100%);margin-top:18px}
+button{font:inherit;font-weight:700;border:0;border-radius:14px;min-height:62px;font-size:20px;cursor:pointer}
+#pronto{background:#086c63;color:white}
+#cancelar{background:white;color:#526672;border:2px solid #cdd9dc;min-height:52px;font-size:17px}
+button:disabled{opacity:.5}
+.erro{color:#972f30;font-weight:700}
+</style>
+</head>
+<body>
+<h1 id="titulo">Preparando o microfone…</h1>
+<p id="dica">Se o celular perguntar, toque em <b>Permitir</b>.</p>
+<div class="bola parado" id="bola" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 5a3 3 0 1 1 6 0v6a3 3 0 1 1-6 0ZM5 10a7 7 0 0 0 14 0M12 18v4m-3 0h6"/></svg></div>
+<div id="tempo" aria-live="off">0:00</div>
+<div id="texto" aria-live="polite"></div>
+<div class="botoes">
+ <button id="pronto" disabled>✓ Pronto, enviar</button>
+ <button id="cancelar">Cancelar</button>
+</div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const ia=new URLSearchParams(location.search).get('ia')==='1';
+const LIMITE=180;
+let mr=null,stream=null,partes=[],rec=null,final='',parcial='',inicio=0,relogio=0,enviando=false,cancelado=false;
+
+function aviso(t,d,erro){$('titulo').textContent=t;$('dica').innerHTML=d||'';$('dica').className=erro?'erro':''}
+function mostrarTexto(){$('texto').textContent=(final+' '+parcial).trim()}
+function tempo(){const s=Math.floor((Date.now()-inicio)/1000);$('tempo').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0');if(s>=LIMITE)terminar()}
+
+async function comecar(){
+ if(!window.opener){aviso('Abra pelo sistema','Este gravador funciona quando é aberto pelo botão “Falar agora” do sistema Plantões Soltec.',true);$('pronto').hidden=true;return}
+ // Ditado do navegador: vira texto na hora, de graça (Chrome e Safari).
+ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(SR&&!ia){
+  try{
+   rec=new SR();rec.lang='pt-BR';rec.continuous=true;rec.interimResults=true;
+   rec.onresult=e=>{parcial='';for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)final+=t+' ';else parcial+=t}mostrarTexto()};
+   rec.onerror=()=>{};
+   rec.onend=()=>{if(mr&&mr.state==='recording'&&!enviando&&!cancelado){try{rec.start()}catch(e){}}};
+   rec.start();
+  }catch(e){rec=null}
+ }
+ // Gravação do áudio (enviada para a leitura automática, quando ligada).
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  mr=new MediaRecorder(stream);
+  mr.ondataavailable=e=>{if(e.data.size)partes.push(e.data)};
+  mr.onstop=enviar;
+  mr.start();
+ }catch(e){
+  stream=null;mr=null;
+  if(!rec){aviso('Microfone bloqueado','Toque no cadeado ao lado do endereço, libere o <b>microfone</b> e abra o gravador de novo.',true);$('pronto').hidden=true;return}
+ }
+ inicio=Date.now();relogio=setInterval(tempo,250);
+ $('bola').classList.remove('parado');$('pronto').disabled=false;
+ aviso('Gravando… pode falar','Diga o empreendimento, a imobiliária, o corretor e o horário.<br>Quando terminar, toque em <b>Pronto</b>.');
+}
+
+function terminar(){
+ if(enviando)return;enviando=true;clearInterval(relogio);
+ $('pronto').disabled=true;$('bola').classList.add('parado');aviso('Enviando…','Aguarde um instante.');
+ try{rec&&rec.stop()}catch(e){}
+ if(mr&&mr.state==='recording')setTimeout(()=>mr.stop(),400);else setTimeout(enviar,600);
+}
+
+function enviar(){
+ if(stream)stream.getTracks().forEach(t=>t.stop());
+ if(cancelado){fechar();return}
+ const tipo=mr?(mr.mimeType||'audio/webm').split(';')[0]:'';
+ const audio=partes.length?new Blob(partes,{type:tipo}):null;
+ const texto=(final+' '+parcial).trim();
+ if(!audio&&!texto){aviso('Não ouvi nada','Feche esta tela e tente de novo, falando perto do celular.',true);return}
+ try{window.opener.postMessage({tipo:'soltec-audio',audio,texto},'*')}catch(e){aviso('Não consegui enviar','Feche esta tela e tente de novo pelo sistema.',true);return}
+ aviso('Enviado!','Voltando para o sistema…');
+ setTimeout(fechar,500);
+}
+function fechar(){
+ try{window.close()}catch(e){}
+ setTimeout(()=>aviso(cancelado?'Gravação cancelada':'Enviado!','Pode fechar esta tela e voltar para o sistema.'),300);
+}
+
+$('pronto').onclick=terminar;
+$('cancelar').onclick=()=>{cancelado=true;clearInterval(relogio);try{rec&&rec.abort()}catch(e){}if(mr&&mr.state==='recording')mr.stop();else enviar()};
+comecar();
+</script>
+</body>
+</html>
